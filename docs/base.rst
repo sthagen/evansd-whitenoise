@@ -54,7 +54,7 @@ files with a ``.gz`` and a ``.br`` suffix (e.g., ``scripts/app.js``,
 ``scripts/app.js.gz`` and ``scripts/app.js.br``). If it finds them, it will
 assume that they are (respectively) gzip and `brotli <https://en.wikipedia.org/wiki/Brotli>`_
 compressed versions of the original file and it will serve them in preference
-to the uncompressed version where clients indicate that they that compression
+to the uncompressed version where clients indicate that they support that compression
 format (see note on Amazon S3 for why this behaviour is important).
 
 .. _cli-utility:
@@ -66,11 +66,43 @@ work the `Brotli Python package <https://pypi.org/project/Brotli/>`_ must be ins
 
 Usage is simple:
 
+.. [[[cog
+.. import cog
+.. import os
+.. import subprocess
+.. import sys
+.. result = subprocess.run(
+..     [
+..         sys.executable,
+..         "-c",
+..         (
+..             "import runpy, sys; "
+..             # argparse uses sys.executable's name in prog, which is
+..             # 'python.exe' on Windows. Normalize for consistent output.
+..             + "sys.executable = 'python'; "
+..             + "runpy.run_module('whitenoise.compress', run_name='__main__', alter_sys=True)"
+..         ),
+..         "--help",
+..     ],
+..     capture_output=True,
+..     text=True,
+..     env={**os.environ, "COLUMNS": "80"},
+.. )
+.. cog.outl("")
+.. cog.outl(".. code-block:: console")
+.. cog.outl("")
+.. for line in result.stdout.splitlines():
+..     if line.strip() == "":
+..         cog.outl("")
+..     else:
+..         cog.outl("   " + line.rstrip())
+.. cog.outl("")
+.. ]]]
+
 .. code-block:: console
 
-   $ python -m whitenoise.compress --help
-   usage: compress.py [-h] [-q] [--no-gzip] [--no-brotli]
-                      root [extensions [extensions ...]]
+   usage: python -m whitenoise.compress [-h] [-q] [--no-gzip] [--no-brotli]
+                                        root [extensions ...]
 
    Search for all files inside <root> *not* matching <extensions> and produce
    compressed versions with '.gz' and '.br' suffixes (as long as this results in
@@ -78,15 +110,18 @@ Usage is simple:
 
    positional arguments:
      root         Path root from which to search for files
-     extensions   File extensions to exclude from compression (default: jpg,
-                  jpeg, png, gif, webp, zip, gz, tgz, bz2, tbz, xz, br, swf, flv,
-                  woff, woff2)
+     extensions   File extensions to exclude from compression (default: br, bz2,
+                  gz, tbz, tgz, xz, zip, flv, swf, woff, woff2, avif, gif, jpeg,
+                  jpg, jxl, png, webp, 3gp, 3gpp, asf, avi, m4v, mov, mp4, mpeg,
+                  mpg, webm, wmv)
 
-   optional arguments:
+   options:
      -h, --help   show this help message and exit
      -q, --quiet  Don't produce log output
      --no-gzip    Don't produce gzip '.gz' files
      --no-brotli  Don't produce brotli '.br' files
+
+.. [[[end]]]
 
 You can either run this during development and commit your compressed files to
 your repository, or you can run this as part of your build and deploy processes.
@@ -106,11 +141,11 @@ WhiteNoise sets both ``Last-Modified`` and ``ETag`` headers for all files and
 will return Not Modified responses where appropriate. The ETag header uses the
 same format as nginx which is based on the size and last-modified time of the file.
 If you want to use a different scheme for generating ETags you can set them via
-you own function by using the :any:`add_headers_function` option.
+your own function by using the :any:`add_headers_function` option.
 
 Most modern static asset build systems create uniquely named versions of each
 file. This results in files which are immutable (i.e., they can never change
-their contents) and can therefore by cached indefinitely.  In order to take
+their contents) and can therefore be cached indefinitely.  In order to take
 advantage of this, WhiteNoise needs to know which files are immutable. This can
 be done using the :any:`immutable_file_test` option which accepts a reference to
 a function.
@@ -134,14 +169,14 @@ When the :any:`index_file` option is enabled:
 * Visiting ``/example`` will redirect (302) to ``/example/``
 * Visiting ``/example/index.html`` will redirect (302) to ``/example/``
 
-If you want to something other than ``index.html`` as the index file, then you
+If you want to use something other than ``index.html`` as the index file, then you
 can also set this option to an alternative filename.
 
 
 Using a Content Distribution Network
 ------------------------------------
 
-See the instructions for :ref:`using a CDN with Django <cdn>` . The same principles
+See the instructions for :ref:`using a CDN with Django <cdn>`. The same principles
 apply here although obviously the exact method for generating the URLs for your static
 files will depend on the libraries you're using.
 

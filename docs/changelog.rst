@@ -5,23 +5,89 @@ Changelog
 Unreleased
 ----------
 
+* Add Python 3.15 support.
+
+  `PR #710 <https://github.com/evansd/whitenoise/pull/710>`__.
+
 * Drop Python 3.10 support.
 
-* Support Python 3.15.
+  `PR #715 <https://github.com/evansd/whitenoise/pull/715>`__.
+
+* Add Django 6.1 support.
+
+  `PR #702 <https://github.com/evansd/whitenoise/pull/702>`__.
+
+* Drop Django 4.2 to 5.1 support.
+
+  `PR #701 <https://github.com/evansd/whitenoise/pull/701>`__.
+
+* Make ``ETag`` header values independent of the server’s time zone.
+
+  Previously, servers with different time zones generated different ``ETag`` values for the same file, so conditional requests failed when they reached a different server.
+  Even on a single server, ``ETag`` values could change when time zone rules were updated, and for some files whose modification time was close to a daylight saving time transition.
+  ``ETag`` values now also match those that nginx generates for files with the same modification time and size, as the documentation already claimed.
+
+  As a result, ``ETag`` values change once on servers not running in UTC, so clients will re-download non-immutable files the next time they revalidate them.
+
+  `PR #728 <https://github.com/evansd/whitenoise/pull/728>`__.
+
+* Parse the ``Accept-Encoding`` header rather than matching it as a substring.
+  A coding refused with ``q=0``, such as ``gzip;q=0``, is no longer served, and a coding is only offered when its name appears as a whole token.
+  When several files are acceptable, WhiteNoise now serves the one with the highest qvalue, using the smallest file as a tiebreak.
+  Coding names are now matched case-insensitively, and ``x-gzip`` is treated as ``gzip``.
+
+  `PR #732 <https://github.com/evansd/whitenoise/pull/732>`__.
+
+* Serve ``.woff`` files with the standard ``font/woff`` media type, rather than the deprecated ``application/font-woff``.
+
+  `PR #722 <https://github.com/evansd/whitenoise/pull/722>`__.
+
+* Serve ``apple-app-site-association`` files with the ``application/json`` media type, rather than the misspelled and outdated ``application/pkc7-mime``.
+
+  `PR #723 <https://github.com/evansd/whitenoise/pull/723>`__.
+
+* Serve ``.jxl`` (JPEG XL) files with the ``image/jxl`` media type, and skip compressing ``.avif`` and ``.jxl`` files.
+
+  Thanks to CHI Cheng in `PR #674 <https://github.com/evansd/whitenoise/pull/674>`__.
+
+* Fix range requests for a single byte, which previously returned 416 Range Not Satisfiable responses.
+  This affected ranges like ``bytes=0-0``, ``bytes=-1``, and ``bytes=999-`` for a 1000-byte file, as well as all range requests for 1-byte files.
+
+  `PR #725 <https://github.com/evansd/whitenoise/pull/725>`__.
+  Thanks to Rory Petty for the report in `Issue #711 <https://github.com/evansd/whitenoise/issues/711>`__ and Gyanu Mayank for the fix in `PR #713 <https://github.com/evansd/whitenoise/pull/713>`__.
+
+* Include the ``Access-Control-Allow-Origin`` header on 416 and 304 responses.
+
+  `PR #726 <https://github.com/evansd/whitenoise/pull/726>`__.
+  Thanks to Rory Petty for the report in `Issue #711 <https://github.com/evansd/whitenoise/issues/711>`__ and Gyanu Mayank for the fix in `PR #713 <https://github.com/evansd/whitenoise/pull/713>`__.
+
+* Support the ``If-Range`` header on range requests.
+  When its entity tag or date doesn’t match the file, WhiteNoise now returns the full file with a 200 response, rather than a 206 response containing part of a possibly changed file.
+
+  `PR #727 <https://github.com/evansd/whitenoise/pull/727>`__.
+  Thanks to Rory Petty for the report in `Issue #711 <https://github.com/evansd/whitenoise/issues/711>`__.
+
+* Preserve query strings when redirecting to index files.
+
+  `PR #609 <https://github.com/evansd/whitenoise/pull/609>`__.
+  Thanks to Clemens Wolff for the initial implementation.
+
+* Fix ``CompressedManifestStaticFilesStorage`` with ``WHITENOISE_KEEP_ONLY_HASHED_FILES = True`` trying to delete files with query strings in their names, such as ``font.abc123.ttf?v=4.0.3``, when CSS files reference URLs with query strings.
+  This crashed ``collectstatic`` on Windows.
+
+  Thanks to Anton Grouchtchak for the report in `Issue #690 <https://github.com/evansd/whitenoise/issues/690>`__, Anton Petnitsky for initial work in `PR #706 <https://github.com/evansd/whitenoise/pull/706>`__, and Abhinav Maurya for the fix in `PR #717 <https://github.com/evansd/whitenoise/pull/717>`__.
 
 * Switch package build backend from setuptools to `uv_build <https://docs.astral.sh/uv/concepts/build-backend/>`__.
   This makes builds with uv about nine times faster, since uv runs the backend natively, without creating a build environment or spawning a Python process.
   Additionally, source distributions no longer include test files, which setuptools previously included incompletely, missing the files needed to actually run them.
 
-* Add Django 6.1 support.
-
-* Drop Django 4.2 to 5.1 support.
+  `PR #709 <https://github.com/evansd/whitenoise/pull/709>`__.
 
 6.12.0 (2026-02-27)
 -------------------
 
 * Drop Python 3.9 support.
-* Fix potential unauthorised file access vulnerability in "autorefesh" mode. See `PR #684 <https://github.com/evansd/whitenoise/pull/684>`__ for details, and a reminder that autorefresh mode has always been documented as unsuitable for production use. Thanks Seth Larson for reporting.
+* Fix potential unauthorised file access vulnerability in "autorefresh" mode. See `PR #684 <https://github.com/evansd/whitenoise/pull/684>`__ for details, and a reminder that autorefresh mode has always been documented as unsuitable for production use. Thanks Seth Larson for reporting.
 
 6.11.0 (2025-09-18)
 -------------------
@@ -52,7 +118,7 @@ Unreleased
 * Raise any errors from threads in the ``whitenoise.compress`` command.
 
   Regression in 6.8.0.
-  Thanks to Tom Grainger for the spotting this with a `comment on PR #484 <https://github.com/evansd/whitenoise/pull/484#discussion_r1818989096>`__.
+  Thanks to Tom Grainger for spotting this with a `comment on PR #484 <https://github.com/evansd/whitenoise/pull/484#discussion_r1818989096>`__.
 
 6.8.0 (2024-10-28)
 ------------------
@@ -158,7 +224,7 @@ Unreleased
   - Open Document files with extensions ``.odg``, ``.odp``, ``.ods``, and ``.odt`` are now served with their respective ``application/vnd.oasis.opendocument.*`` MIME types.
 
 * The ``whitenoise.__version__`` attribute has been removed.
-  Use ``importlib.metadata.version()`` to check the version of Whitenoise if you need to.
+  Use ``importlib.metadata.version()`` to check the version of WhiteNoise if you need to.
 
 * Requests using the ``Range`` header can no longer read beyond the end of the requested range.
 
@@ -230,12 +296,12 @@ Other changes include:
 * Fix handling of zero-valued mtimes which can occur when running on some filesystems (thanks `@twosigmajab <https://github.com/twosigmajab>`_ for reporting).
 
 * Fix potential path traversal attack while running in autorefresh mode on Windows (thanks `@phith0n <https://github.com/phith0n>`_ for reporting).
-  This is a good time to reiterate that autofresh mode is never intended for production use.
+  This is a good time to reiterate that autorefresh mode is never intended for production use.
 
-4.1.2 (2019-11-19)
+4.1.2 (2018-11-19)
 ------------------
 
-* Add correct MIME type for WebAssembly, which is required for files to be executed (thanks `@mdboom <https://github.com/mdboom>`_ ).
+* Add correct MIME type for WebAssembly, which is required for files to be executed (thanks `@mdboom <https://github.com/mdboom>`_).
 
 * Stop accessing the ``FILE_CHARSET`` Django setting which was almost entirely unused and is now deprecated (thanks `@timgraham <https://github.com/timgraham>`_).
 
@@ -249,7 +315,7 @@ Other changes include:
 4.1 (2018-09-12)
 ----------------
 
-* Silenced spurious warning about missing directories when in development (i.e "autorefresh") mode.
+* Silenced spurious warning about missing directories when in development (i.e. "autorefresh") mode.
 
 * Support supplying paths as `Pathlib <https://docs.python.org/3.4/library/pathlib.html>`_ instances, rather than just strings (thanks `@browniebroke <https://github.com/browniebroke>`_).
 
@@ -282,7 +348,7 @@ no issues upgrading to the latest version.
 
 .. rubric:: Removed Python 3.3 Support
 
-Removed support for Python 3.3 since it's end of life was in September 2017.
+Removed support for Python 3.3 since its end of life was in September 2017.
 
 .. rubric:: Index file support
 
@@ -345,7 +411,7 @@ Channels and with any other app which provides its own runserver.
 
 The new :any:`WHITENOISE_KEEP_ONLY_HASHED_FILES` setting reduces the number of
 files in STATIC_ROOT by half by storing files only under their hashed names
-(e.g.  ``app.db8f2edc0c8a.js``), rather than also keeping a copy with the
+(e.g. ``app.db8f2edc0c8a.js``), rather than also keeping a copy with the
 original name (e.g. ``app.js``).
 
 .. rubric:: Improved start up performance
@@ -521,12 +587,12 @@ A big thank-you to `Ed Morley <https://github.com/edmorley>`_ and `Tim Graham <h
 2.0.6 (2015-11-15)
 ------------------
 
-* Rebuild with latest version of `wheel` to get `extras_require` support.
+* Rebuild with latest version of ``wheel`` to get ``extras_require`` support.
 
 2.0.5 (2015-11-15)
 ------------------
 
-* Add missing argparse dependency for Python 2.6 (thanks @movermeyer)).
+* Add missing argparse dependency for Python 2.6 (thanks @movermeyer).
 
 2.0.4 (2015-09-20)
 ------------------
@@ -567,7 +633,7 @@ A big thank-you to `Ed Morley <https://github.com/edmorley>`_ and `Tim Graham <h
 1.0.6 (2014-12-12)
 ------------------
 
-* Fix unhelpful exception inside `make_helpful_exception` on Python 3 (thanks @abbottc).
+* Fix unhelpful exception inside ``make_helpful_exception`` on Python 3 (thanks @abbottc).
 
 1.0.5 (2014-11-25)
 ------------------

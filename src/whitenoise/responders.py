@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import errno
 import os
-import re
 import stat
+from calendar import timegm
 from email.utils import formatdate, parsedate
+from functools import lru_cache
 from http import HTTPStatus
 from io import BufferedIOBase
-from time import mktime
+from types import MappingProxyType
 from urllib.parse import quote
 from wsgiref.headers import Headers
 
@@ -27,8 +28,9 @@ NOT_ALLOWED_RESPONSE = Response(
     file=None,
 )
 
-# Headers which should be returned with a 304 Not Modified response as
-# specified here: https://tools.ietf.org/html/rfc7232#section-4.1
+# Headers which should be returned with a 304 Not Modified response, as
+# specified in https://www.rfc-editor.org/rfc/rfc9110#section-15.4.5, plus
+# Access-Control-Allow-Origin so CORS checks pass on revalidation.
 NOT_MODIFIED_HEADERS = (
     "Cache-Control",
     "Content-Location",
@@ -36,7 +38,10 @@ NOT_MODIFIED_HEADERS = (
     "ETag",
     "Expires",
     "Vary",
+    "Access-Control-Allow-Origin",
 )
+
+RANGE_NOT_SATISFIABLE_HEADERS = frozenset({"access-control-allow-origin"})
 
 
 class SlicedFile(BufferedIOBase):
@@ -68,6 +73,8 @@ class SlicedFile(BufferedIOBase):
 
 
 class StaticFile:
+    __slots__ = ("last_modified", "etag", "not_modified_response", "alternatives")
+
     def __init__(self, path, headers, encodings=None, stat_cache=None):
         files = self.get_file_stats(path, encodings, stat_cache)
         headers = self.get_headers(headers, files)
@@ -87,7 +94,7 @@ class StaticFile:
         else:
             file_handle = None
         range_header = request_headers.get("HTTP_RANGE")
-        if range_header:
+        if range_header and self.is_if_range_satisfied(request_headers):
             try:
                 return self.get_range_response(range_header, headers, file_handle)
             except ValueError:
@@ -105,8 +112,8 @@ class StaticFile:
             else:
                 headers.append(item)
         start, end = self.get_byte_range(range_header, size)
-        if start >= end:
-            return self.get_range_not_satisfiable_response(file_handle, size)
+        if start > end:
+            return self.get_range_not_satisfiable_response(file_handle, size, headers)
         if file_handle is not None:
             file_handle = SlicedFile(file_handle, start, end)
         headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
@@ -142,12 +149,18 @@ class StaticFile:
         return start, end
 
     @staticmethod
-    def get_range_not_satisfiable_response(file_handle, size):
+    def get_range_not_satisfiable_response(file_handle, size, headers):
         if file_handle is not None:
             file_handle.close()
+        response_headers = [
+            (key, value)
+            for key, value in headers
+            if key.lower() in RANGE_NOT_SATISFIABLE_HEADERS
+        ]
+        response_headers.append(("Content-Range", f"bytes */{size}"))
         return Response(
             HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
-            [("Content-Range", f"bytes */{size}")],
+            response_headers,
             None,
         )
 
@@ -177,7 +190,7 @@ class StaticFile:
         if "ETag" not in headers:
             last_modified = parsedate(headers["Last-Modified"])
             if last_modified:
-                timestamp = int(mktime(last_modified))
+                timestamp = timegm(last_modified)
                 headers["ETag"] = f'"{timestamp:x}-{main_file.size:x}"'
         return headers
 
@@ -201,10 +214,7 @@ class StaticFile:
             headers["Content-Length"] = str(file_entry.size)
             if encoding:
                 headers["Content-Encoding"] = encoding
-                encoding_re = re.compile(rf"\b{encoding}\b")
-            else:
-                encoding_re = re.compile("")
-            alternatives.append((encoding_re, file_entry.path, headers.items()))
+            alternatives.append((encoding, file_entry.path, headers.items()))
         return alternatives
 
     def is_not_modified(self, request_headers):
@@ -222,24 +232,121 @@ class StaticFile:
             return last_requested_ts >= self.last_modified
         return False
 
+    def is_if_range_satisfied(self, request_headers):
+        # https://www.rfc-editor.org/rfc/rfc9110#section-13.1.5
+        if_range = request_headers.get("HTTP_IF_RANGE")
+        if if_range is None:
+            return True
+        if_range = if_range.strip()
+        if if_range.startswith("W/"):
+            # Weak entity tags never match
+            return False
+        if if_range.startswith('"'):
+            return if_range == self.etag
+        if self.last_modified is None:
+            return False
+        return parsedate(if_range) == self.last_modified
+
     def get_path_and_headers(self, request_headers):
-        accept_encoding = request_headers.get("HTTP_ACCEPT_ENCODING", "")
-        if accept_encoding == "*":
-            accept_encoding = ""
-        # These are sorted by size so first match is the best
-        for encoding_re, path, headers in self.alternatives:
-            if encoding_re.search(accept_encoding):
-                return path, headers
+        accepted = parse_accept_encoding(
+            request_headers.get("HTTP_ACCEPT_ENCODING", "")
+        )
+        # These are sorted by size so ties go to the smallest
+        best = None
+        best_q = -1.0
+        for encoding, path, headers in self.alternatives:
+            if encoding is None:
+                # Serve uncompressed as a last resort, even if refused, since
+                # we cannot do better.
+                q = accepted.get("identity", 0.0)
+            elif encoding in accepted:
+                q = accepted[encoding]
+            else:
+                continue
+            if q > best_q:
+                best = (path, headers)
+                best_q = q
+        return best
+
+
+# Recipients should treat x-gzip as equivalent to gzip:
+# https://www.rfc-editor.org/rfc/rfc9110#section-8.4.1.3
+coding_aliases = MappingProxyType({"x-gzip": "gzip"})
+
+
+def parse_accept_encoding(accept_encoding):
+    """
+    Return a mapping of content codings the client accepts to their qvalues,
+    per:
+    https://www.rfc-editor.org/rfc/rfc9110#section-12.5.3
+
+    Refused codings, with q=0, are omitted. The wildcard "*" is treated as
+    accepting no codings.
+    """
+    if len(accept_encoding) > 2048:
+        # Protect against DoS attacks by limiting the length we’re willing to parse
+        return MappingProxyType({})
+
+    # Content codings and parameter names are case-insensitive:
+    # https://www.rfc-editor.org/rfc/rfc9110#section-8.4.1
+    return _parse_accept_encoding(accept_encoding.lower())
+
+
+# Browsers send a limited set of Accept-Encoding headers, so cache parsed results
+@lru_cache
+def _parse_accept_encoding(accept_encoding):
+    accepted = {}
+    for part in accept_encoding.split(","):
+        stripped = part.strip()
+        if not stripped:
+            continue
+        parsed = _parse_part(stripped)
+        if parsed is not None:
+            coding, q = parsed
+            accepted[coding] = max(q, accepted.get(coding, 0.0))
+    return MappingProxyType(accepted)
+
+
+def _parse_part(part):
+    if part.startswith("*"):
+        return None
+
+    if ";" not in part:
+        return coding_aliases.get(part, part), 1.0
+
+    coding, params = part.split(";", 1)
+    coding = coding.strip()
+    params = params.strip()
+    if params.startswith("q="):
+        try:
+            q = float(params[2:])
+        except ValueError:
+            return None
+        if 0 < q <= 1:
+            return coding_aliases.get(coding, coding), q
+
+    return None
 
 
 class Redirect:
+    __slots__ = ("headers", "location", "response")
+
     def __init__(self, location, headers=None):
-        headers = list(headers.items()) if headers else []
-        headers.append(("Location", quote(location.encode("utf8"))))
-        self.response = Response(HTTPStatus.FOUND, headers, None)
+        self.headers = list(headers.items()) if headers else []
+        self.location = quote(location.encode("utf8"))
+        self.response = Response(
+            HTTPStatus.FOUND, [*self.headers, ("Location", self.location)], None
+        )
 
     def get_response(self, method, request_headers):
-        return self.response
+        query_string = request_headers.get("QUERY_STRING")
+        if not query_string:
+            return self.response
+        return Response(
+            HTTPStatus.FOUND,
+            [*self.headers, ("Location", f"{self.location}?{query_string}")],
+            None,
+        )
 
 
 class NotARegularFileError(Exception):
